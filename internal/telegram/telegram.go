@@ -39,9 +39,14 @@ type AccessChecker interface {
 
 // New creates a new telegram bot.
 func New(options Options) (*Telegram, error) {
+	// admitRichText runs before telebot dispatch: Bot API 10.1 rich messages
+	// have no text field, and telebot drops those updates before OnText.
 	bot, err := telebot.NewBot(telebot.Settings{
-		Token:  options.Token,
-		Poller: &telebot.LongPoller{Timeout: 10 * time.Second},
+		Token: options.Token,
+		Poller: &telebot.MiddlewarePoller{
+			Poller: &telebot.LongPoller{Timeout: 10 * time.Second},
+			Filter: admitRichText,
+		},
 	})
 	if err != nil {
 		return nil, err
