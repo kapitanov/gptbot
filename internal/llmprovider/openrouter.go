@@ -39,7 +39,7 @@ func openRouterServerToolsOption() option.RequestOption {
 // openRouterProvider is a LLM provider backed by the OpenRouter API (Chat Completions API).
 type openRouterProvider struct {
 	client          openai.Client
-	models          []string
+	models          []Model
 	promptFilePath  string
 	history         History
 	enableTracing   bool
@@ -48,7 +48,7 @@ type openRouterProvider struct {
 }
 
 // newOpenRouterProvider creates a new OpenRouter LLM provider client.
-func newOpenRouterProvider(parameters Parameters) (*openRouterProvider, error) {
+func newOpenRouterProvider(parameters Parameters, models []Model) (*openRouterProvider, error) {
 	url := parameters.URL
 	if url == "" {
 		url = openRouterDefaultURL
@@ -62,12 +62,16 @@ func newOpenRouterProvider(parameters Parameters) (*openRouterProvider, error) {
 	}
 
 	client := openai.NewClient(clientOptions...)
-	models := ParseModels(parameters.Model)
+
+	modelNames := make([]string, len(models))
+	for i, model := range models {
+		modelNames[i] = model.Name
+	}
 
 	log.Info().
 		Str("provider", string(ProviderOpenRouter)).
 		Str("url", url).
-		Strs("models", models).
+		Strs("models", modelNames).
 		Str("prompt", parameters.PromptFilePath).
 		Str("reasoning", string(parameters.ReasoningEffort)).
 		Bool("streaming", parameters.EnableStreaming).
@@ -89,14 +93,14 @@ func newOpenRouterProvider(parameters Parameters) (*openRouterProvider, error) {
 	}, nil
 }
 
-// Models returns the list of available model names.
-func (p *openRouterProvider) Models() []string {
+// Models returns the list of configured models.
+func (p *openRouterProvider) Models() []Model {
 	return slices.Clone(p.models)
 }
 
 // DefaultModel returns the model name used when the request does not specify one.
 func (p *openRouterProvider) DefaultModel() string {
-	return p.models[0]
+	return p.models[0].Name
 }
 
 // Generate generates a new message from the input request.
@@ -115,6 +119,10 @@ func (p *openRouterProvider) Generate(ctx context.Context, req Request, onDelta 
 		response, err = p.generate(ctx, request, started)
 	}
 	if err != nil {
+		return Response{}, err
+	}
+
+	if err = applyCleanup(ctx, p.models, req.Model, &response, p.cleanup); err != nil {
 		return Response{}, err
 	}
 
@@ -294,8 +302,8 @@ func (p *openRouterProvider) prepareRequest(request Request) (openai.ChatComplet
 	}
 
 	model := request.Model
-	if model == "" {
-		model = p.DefaultModel()
+	if configured, ok := modelFor(p.models, model); ok {
+		model = configured.Name
 	}
 
 	return openai.ChatCompletionNewParams{
@@ -492,6 +500,42 @@ func (a chatCompletionAnnotation) citation() (Citation, bool) {
 		Title:   a.URLCitation.Title,
 		Content: a.URLCitation.Content,
 	}, true
+}
+
+// cleanup runs the cleanup request that fixes the generated message.
+func (p *openRouterProvider) cleanup(ctx context.Context, model, text string) (Response, error) {
+	request := openai.ChatCompletionNewParams{
+		Model: shared.ChatModel(model),
+		Messages: []openai.ChatCompletionMessageParamUnion{
+			openai.SystemMessage(cleanupPrompt),
+			openai.UserMessage(text),
+		},
+	}
+
+	started := time.Now()
+
+	response, err := p.client.Chat.Completions.New(ctx, request)
+	if err != nil {
+		return Response{}, err
+	}
+
+	r := Response{
+		ID:   response.ID,
+		Text: completionText(response),
+		Usage: Usage{
+			PromptTokens:     response.Usage.PromptTokens,
+			CompletionTokens: response.Usage.CompletionTokens,
+			TotalTokens:      response.Usage.TotalTokens,
+		},
+		Model:       response.Model,
+		TotalTokens: response.Usage.TotalTokens,
+		TotalPrice:  completionCost(response),
+		Duration:    time.Since(started),
+	}
+
+	p.trace(request, r)
+
+	return r, nil
 }
 
 func (p *openRouterProvider) trace(request openai.ChatCompletionNewParams, response Response) {

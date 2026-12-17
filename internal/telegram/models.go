@@ -12,21 +12,23 @@ const modelCallbackUnique = "gptbot-model"
 // modelForConversation returns the model pinned to the conversation,
 // or the provider's default model when nothing is pinned or the pinned model
 // is no longer in the configured list.
-func (tg *Telegram) modelForConversation(conversationID string) (string, error) {
-	model, err := tg.storage.Model(conversationID)
+func (tg *Telegram) modelForConversation(conversationID string) (llmprovider.Model, error) {
+	models := tg.llm.Models()
+
+	pinned, err := tg.storage.Model(conversationID)
 	if err != nil {
-		return "", err
+		return llmprovider.Model{}, err
 	}
 
-	if model == "" {
-		return tg.llm.DefaultModel(), nil
+	if pinned == "" {
+		return models[0], nil
 	}
 
-	if resolved, ok := llmprovider.FindModel(tg.llm.Models(), model); ok {
+	if resolved, ok := llmprovider.FindModel(models, pinned); ok {
 		return resolved, nil
 	}
 
-	return tg.llm.DefaultModel(), nil
+	return models[0], nil
 }
 
 // modelKeyboard builds an inline keyboard with a row of buttons per available model.
@@ -34,11 +36,11 @@ func (tg *Telegram) modelForConversation(conversationID string) (string, error) 
 func (tg *Telegram) modelKeyboard(current string) *telebot.ReplyMarkup {
 	var rows []telebot.Row
 	for _, model := range tg.llm.Models() {
-		text := model
-		if model == current {
-			text = "✅ " + model
+		text := model.DisplayName()
+		if model.Name == current {
+			text = "✅ " + text
 		}
-		rows = append(rows, telebot.Row{{Unique: modelCallbackUnique, Text: text, Data: model}})
+		rows = append(rows, telebot.Row{{Unique: modelCallbackUnique, Text: text, Data: model.Name}})
 	}
 
 	markup := &telebot.ReplyMarkup{}

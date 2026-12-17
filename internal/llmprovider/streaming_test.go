@@ -80,7 +80,7 @@ func TestOpenAIProviderStreamsText(t *testing.T) {
 	history := &recordingHistory{}
 	llm := &openAIProvider{
 		client:          openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test")),
-		models:          []string{"gpt-test"},
+		models:          []Model{{Name: "gpt-test"}},
 		promptFilePath:  writePrompt(t),
 		history:         history,
 		enableStreaming: true,
@@ -136,7 +136,7 @@ func TestOpenAIProviderRequiresCompletedResponse(t *testing.T) {
 
 	llm := &openAIProvider{
 		client:          openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test")),
-		models:          []string{"gpt-test"},
+		models:          []Model{{Name: "gpt-test"}},
 		promptFilePath:  writePrompt(t),
 		history:         &recordingHistory{},
 		enableStreaming: true,
@@ -162,7 +162,7 @@ func TestOpenAIProviderFailsOnFailedResponse(t *testing.T) {
 	history := &recordingHistory{}
 	llm := &openAIProvider{
 		client:          openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test")),
-		models:          []string{"gpt-test"},
+		models:          []Model{{Name: "gpt-test"}},
 		promptFilePath:  writePrompt(t),
 		history:         history,
 		enableStreaming: true,
@@ -195,7 +195,7 @@ func TestOpenAIProviderHandlesIncompleteResponse(t *testing.T) {
 	history := &recordingHistory{}
 	llm := &openAIProvider{
 		client:          openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test")),
-		models:          []string{"gpt-test"},
+		models:          []Model{{Name: "gpt-test"}},
 		promptFilePath:  writePrompt(t),
 		history:         history,
 		enableStreaming: true,
@@ -234,7 +234,7 @@ func TestOpenRouterProviderFailsOnIncompleteStream(t *testing.T) {
 	history := &recordingHistory{}
 	llm := &openRouterProvider{
 		client:          openai.NewClient(option.WithBaseURL(server.URL)),
-		models:          []string{"test/model"},
+		models:          []Model{{Name: "test/model"}},
 		promptFilePath:  writePrompt(t),
 		history:         history,
 		enableStreaming: true,
@@ -282,7 +282,7 @@ func TestOpenRouterProviderStreamsTextAndStats(t *testing.T) {
 	history := &recordingHistory{}
 	llm := &openRouterProvider{
 		client:          openai.NewClient(option.WithBaseURL(server.URL)),
-		models:          []string{"test/model"},
+		models:          []Model{{Name: "test/model"}},
 		promptFilePath:  writePrompt(t),
 		history:         history,
 		enableStreaming: true,
@@ -367,7 +367,7 @@ func TestOpenAIProviderNonStreaming(t *testing.T) {
 	history := &recordingHistory{}
 	llm := &openAIProvider{
 		client:          openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test")),
-		models:          []string{"gpt-test"},
+		models:          []Model{{Name: "gpt-test"}},
 		promptFilePath:  writePrompt(t),
 		history:         history,
 		reasoningEffort: DefaultReasoningEffort,
@@ -431,7 +431,7 @@ func TestOpenRouterProviderNonStreaming(t *testing.T) {
 	history := &recordingHistory{}
 	llm := &openRouterProvider{
 		client:          openai.NewClient(option.WithBaseURL(server.URL)),
-		models:          []string{"test/model"},
+		models:          []Model{{Name: "test/model"}},
 		promptFilePath:  writePrompt(t),
 		history:         history,
 		reasoningEffort: "low",

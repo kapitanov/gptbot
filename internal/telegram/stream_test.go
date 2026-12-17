@@ -170,8 +170,8 @@ type fakeLLMProvider struct {
 	deltas   []string
 }
 
-func (p *fakeLLMProvider) Models() []string {
-	return []string{"fake-model"}
+func (p *fakeLLMProvider) Models() []llmprovider.Model {
+	return []llmprovider.Model{{Name: "fake-model"}}
 }
 
 func (p *fakeLLMProvider) DefaultModel() string {

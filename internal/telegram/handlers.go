@@ -137,7 +137,7 @@ func (tg *Telegram) sendModelsList(ctx telebot.Context) error {
 		return err
 	}
 
-	_, err = tg.bot.Reply(msg, fmt.Sprintf(texts.ModelsTitle, current), tg.modelKeyboard(current))
+	_, err = tg.bot.Reply(msg, fmt.Sprintf(texts.ModelsTitle, current.DisplayName()), tg.modelKeyboard(current.Name))
 	if err != nil {
 		log.Error().Err(err).Str("username", msg.Sender.Username).Int("msg", msg.ID).Msg("failed to send models list")
 	}
@@ -145,7 +145,7 @@ func (tg *Telegram) sendModelsList(ctx telebot.Context) error {
 }
 
 // selectModel pins the model to the conversation and reports the result.
-func (tg *Telegram) selectModel(ctx telebot.Context, model string) error {
+func (tg *Telegram) selectModel(ctx telebot.Context, model llmprovider.Model) error {
 	msg := ctx.Message()
 	conversationID := getConversationID(msg)
 
@@ -155,15 +155,15 @@ func (tg *Telegram) selectModel(ctx telebot.Context, model string) error {
 		return err
 	}
 
-	err = tg.storage.SetModel(conversationID, model)
+	err = tg.storage.SetModel(conversationID, model.Name)
 	if err != nil {
 		log.Error().Err(err).Str("username", msg.Sender.Username).Str("conversation", conversationID).Msg("failed to set conversation model")
 		return err
 	}
 
-	log.Info().Str("username", msg.Sender.Username).Str("conversation", conversationID).Str("model", model).Msg("conversation model selected")
+	log.Info().Str("username", msg.Sender.Username).Str("conversation", conversationID).Str("model", model.Name).Msg("conversation model selected")
 
-	selected := fmt.Sprintf(texts.ModelSelected, model)
+	selected := fmt.Sprintf(texts.ModelSelected, model.DisplayName())
 
 	if ctx.Callback() == nil {
 		_, err = tg.bot.Reply(msg, selected)
@@ -180,11 +180,11 @@ func (tg *Telegram) selectModel(ctx telebot.Context, model string) error {
 
 	// Refresh the list in place, keeping the keyboard for further switching.
 	// Skip the edit when nothing changed to avoid "message is not modified".
-	if previous == model {
+	if previous.Name == model.Name {
 		return nil
 	}
 
-	err = ctx.Edit(fmt.Sprintf(texts.ModelsTitle, model), tg.modelKeyboard(model))
+	err = ctx.Edit(fmt.Sprintf(texts.ModelsTitle, model.DisplayName()), tg.modelKeyboard(model.Name))
 	if err != nil {
 		log.Error().Err(err).Str("username", msg.Sender.Username).Msg("failed to edit models list")
 	}

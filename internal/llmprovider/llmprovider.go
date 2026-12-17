@@ -9,6 +9,7 @@ package llmprovider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -44,8 +45,8 @@ type DeltaHandler func(delta string)
 
 // Provider is a provider-agnostic LLM client.
 type Provider interface {
-	// Models returns the list of available model names.
-	Models() []string
+	// Models returns the list of configured models.
+	Models() []Model
 
 	// DefaultModel returns the model name used when the request does not specify one.
 	DefaultModel() string
@@ -57,39 +58,132 @@ type Provider interface {
 	Generate(ctx context.Context, req Request, onDelta DeltaHandler) (Response, error)
 }
 
-// ParseModels parses a comma-separated list of model names.
-// Empty and duplicate entries are skipped.
-func ParseModels(s string) []string {
-	var models []string
-	seen := make(map[string]bool)
+// Model is a configured LLM model.
+type Model struct {
+	// Name is the primary model name passed to the provider.
+	Name string `json:"model"`
 
-	for _, m := range strings.Split(s, ",") {
-		m = strings.TrimSpace(m)
-		if m == "" || seen[m] {
+	// Cleanup is the optional cleanup model name. When set, the generated
+	// message is post-processed by this model before it is returned.
+	Cleanup string `json:"cleanup,omitempty"`
+
+	// Display is the optional display name used by model selectors.
+	// When empty, DisplayName derives it from Name and Cleanup.
+	Display string `json:"name,omitempty"`
+}
+
+// DisplayName returns the model display name.
+func (m Model) DisplayName() string {
+	if m.Display != "" {
+		return m.Display
+	}
+
+	if m.Cleanup != "" {
+		return m.Name + " + " + m.Cleanup
+	}
+
+	return m.Name
+}
+
+// ParseModels parses the model configuration.
+// It accepts either a comma-separated list of model names or a JSON array of
+// objects with "model", optional "cleanup" and optional "name" fields.
+// Empty and duplicate entries are skipped.
+func ParseModels(s string) ([]Model, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+
+	switch s[0] {
+	case '[':
+		return parseModelsJSON(s)
+	case '{':
+		return nil, fmt.Errorf("invalid llm model JSON: expected an array of model definitions")
+	default:
+		return parseModelsList(s), nil
+	}
+}
+
+func parseModelsJSON(s string) ([]Model, error) {
+	var entries []Model
+	if err := json.Unmarshal([]byte(s), &entries); err != nil {
+		return nil, fmt.Errorf("invalid llm model JSON: %w", err)
+	}
+
+	models := make([]Model, 0, len(entries))
+	seen := make(map[string]bool, len(entries))
+
+	for i, model := range entries {
+		model.Name = strings.TrimSpace(model.Name)
+		model.Cleanup = strings.TrimSpace(model.Cleanup)
+		model.Display = strings.TrimSpace(model.Display)
+
+		if model.Name == "" {
+			return nil, fmt.Errorf("invalid llm model JSON: item #%d: \"model\" is required", i+1)
+		}
+		if seen[model.Name] {
 			continue
 		}
-		seen[m] = true
-		models = append(models, m)
+
+		seen[model.Name] = true
+		models = append(models, model)
+	}
+
+	return models, nil
+}
+
+func parseModelsList(s string) []Model {
+	var models []Model
+	seen := make(map[string]bool)
+
+	for _, name := range strings.Split(s, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		models = append(models, Model{Name: name})
 	}
 
 	return models
 }
 
 // FindModel returns the model from the list matching the given name
-// (case-insensitively) and true, or an empty string and false.
-func FindModel(models []string, name string) (string, bool) {
+// (case-insensitively) and true, or a zero Model and false.
+// Both model names and display names are matched.
+func FindModel(models []Model, name string) (Model, bool) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "", false
+		return Model{}, false
 	}
 
 	for _, model := range models {
-		if strings.EqualFold(model, name) {
+		if strings.EqualFold(model.Name, name) {
 			return model, true
 		}
 	}
 
-	return "", false
+	for _, model := range models {
+		if strings.EqualFold(model.DisplayName(), name) {
+			return model, true
+		}
+	}
+
+	return Model{}, false
+}
+
+// modelFor returns the configured model selected by name.
+// An empty name selects the default (first) model.
+func modelFor(models []Model, name string) (Model, bool) {
+	if strings.TrimSpace(name) == "" {
+		if len(models) == 0 {
+			return Model{}, false
+		}
+		return models[0], true
+	}
+
+	return FindModel(models, name)
 }
 
 // Parameters holds the configuration for the LLM client.
@@ -97,7 +191,7 @@ type Parameters struct {
 	Provider        ProviderType    // Provider type ("openai" or "openrouter").
 	URL             string          // Provider API URL.
 	Token           string          // Provider API token.
-	Model           string          // Comma-separated list of model names.
+	Model           string          // Comma-separated list of model names or JSON array of model definitions.
 	PromptFilePath  string          // System prompt file path.
 	History         History         // Conversation history storage.
 	EnableTracing   bool            // Enable request/response tracing.
@@ -176,6 +270,43 @@ type Citation struct {
 	Content string // Content excerpt of the cited page.
 }
 
+// cleanupPrompt is the prompt used to clean up a generated message.
+const cleanupPrompt = "Clean up the text: fix weird phrasing and tokenizer artifacts. " +
+	"Keep the original meaning, lexic and markup. Output - only the cleaned message."
+
+// cleanupFunc runs a cleanup request for the given model and text.
+type cleanupFunc func(ctx context.Context, model, text string) (Response, error)
+
+// applyCleanup runs the cleanup request configured for the selected model and
+// replaces the response text with the cleaned message. Cleanup usage and
+// duration are added to the response.
+func applyCleanup(ctx context.Context, models []Model, requested string, response *Response, cleanup cleanupFunc) error {
+	model, ok := modelFor(models, requested)
+	if !ok || model.Cleanup == "" || response.Text == "" {
+		return nil
+	}
+
+	cleaned, err := cleanup(ctx, model.Cleanup, response.Text)
+	if err != nil {
+		return fmt.Errorf("llm cleanup request failed: %w", err)
+	}
+
+	text := strings.TrimSpace(cleaned.Text)
+	if text == "" {
+		return fmt.Errorf("llm cleanup request returned an empty message")
+	}
+
+	response.Text = text
+	response.Usage.PromptTokens += cleaned.Usage.PromptTokens
+	response.Usage.CompletionTokens += cleaned.Usage.CompletionTokens
+	response.Usage.TotalTokens += cleaned.Usage.TotalTokens
+	response.TotalTokens += cleaned.TotalTokens
+	response.TotalPrice += cleaned.TotalPrice
+	response.Duration += cleaned.Duration
+
+	return nil
+}
+
 // New creates a new LLM provider client.
 func New(parameters Parameters) (Provider, error) {
 	name := parameters.Provider
@@ -183,15 +314,19 @@ func New(parameters Parameters) (Provider, error) {
 		name = DefaultProvider
 	}
 
-	if len(ParseModels(parameters.Model)) == 0 {
+	models, err := ParseModels(parameters.Model)
+	if err != nil {
+		return nil, err
+	}
+	if len(models) == 0 {
 		return nil, fmt.Errorf("llm model is required")
 	}
 
 	switch name {
 	case ProviderOpenAI:
-		return newOpenAIProvider(parameters)
+		return newOpenAIProvider(parameters, models)
 	case ProviderOpenRouter:
-		return newOpenRouterProvider(parameters)
+		return newOpenRouterProvider(parameters, models)
 	default:
 		return nil, fmt.Errorf("unknown llm provider %q (supported providers: %q, %q)",
 			name, ProviderOpenAI, ProviderOpenRouter)
