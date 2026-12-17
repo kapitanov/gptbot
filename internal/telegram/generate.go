@@ -77,7 +77,7 @@ func (tg *Telegram) generateE(msg *telebot.Message, request string) error {
 	draft := newDraftStream(tg.bot, msg)
 	response, err := tg.llm.Generate(
 		context.Background(),
-		llmprovider.Request{Message: request, ConversationID: conversationID, Model: model},
+		llmprovider.Request{Message: request, ConversationID: conversationID, Model: model.Name},
 		draft.Append,
 	)
 	draft.Close()

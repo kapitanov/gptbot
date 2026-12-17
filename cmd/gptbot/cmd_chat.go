@@ -122,7 +122,7 @@ func resolveChatModel(s *storage.Storage, conversationID string, g llmprovider.P
 	}
 
 	if model, ok := llmprovider.FindModel(g.Models(), pinned); ok {
-		return model
+		return model.Name
 	}
 
 	log.Warn().Str("model", pinned).Msg("pinned model is not configured anymore, using the default one")
@@ -132,31 +132,38 @@ func resolveChatModel(s *storage.Storage, conversationID string, g llmprovider.P
 // selectChatModel handles the "/model" command: it prints the list of models
 // or pins the requested model to the conversation.
 func selectChatModel(s *storage.Storage, conversationID string, g llmprovider.Provider, current, name string) string {
+	models := g.Models()
+
 	if name == "" {
-		_, _ = lipgloss.Println(faintStyle.Render("Current model:"), current)
-		for _, model := range g.Models() {
-			if model == current {
-				_, _ = lipgloss.Println(userMessageStyle.Render("  * " + model))
+		currentDisplay := current
+		if model, ok := llmprovider.FindModel(models, current); ok {
+			currentDisplay = model.DisplayName()
+		}
+
+		_, _ = lipgloss.Println(faintStyle.Render("Current model:"), currentDisplay)
+		for _, model := range models {
+			if model.Name == current {
+				_, _ = lipgloss.Println(userMessageStyle.Render("  * " + model.DisplayName()))
 			} else {
-				_, _ = lipgloss.Println("    " + model)
+				_, _ = lipgloss.Println("    " + model.DisplayName())
 			}
 		}
 		return current
 	}
 
-	model, ok := llmprovider.FindModel(g.Models(), name)
+	model, ok := llmprovider.FindModel(models, name)
 	if !ok {
 		_, _ = lipgloss.Println(faintStyle.Render(fmt.Sprintf("Unknown model: %s", name)))
 		return current
 	}
 
-	if err := s.SetModel(conversationID, model); err != nil {
+	if err := s.SetModel(conversationID, model.Name); err != nil {
 		log.Error().Err(err).Msg("failed to set model")
 		return current
 	}
 
-	_, _ = lipgloss.Println(faintStyle.Render("Model:"), model)
-	return model
+	_, _ = lipgloss.Println(faintStyle.Render("Model:"), model.DisplayName())
+	return model.Name
 }
 
 func readUserChatMessage(ctx context.Context) (string, bool) {

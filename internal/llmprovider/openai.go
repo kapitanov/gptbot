@@ -20,7 +20,7 @@ import (
 // openAIProvider is a LLM provider backed by the OpenAI API (Responses API).
 type openAIProvider struct {
 	client          openai.Client
-	models          []string
+	models          []Model
 	promptFilePath  string
 	history         History
 	enableTracing   bool
@@ -29,7 +29,7 @@ type openAIProvider struct {
 }
 
 // newOpenAIProvider creates a new OpenAI LLM provider client.
-func newOpenAIProvider(parameters Parameters) (*openAIProvider, error) {
+func newOpenAIProvider(parameters Parameters, models []Model) (*openAIProvider, error) {
 	var clientOptions []option.RequestOption
 	logEvent := log.Info().Str("provider", string(ProviderOpenAI))
 
@@ -44,10 +44,14 @@ func newOpenAIProvider(parameters Parameters) (*openAIProvider, error) {
 	}
 
 	client := openai.NewClient(clientOptions...)
-	models := ParseModels(parameters.Model)
+
+	modelNames := make([]string, len(models))
+	for i, model := range models {
+		modelNames[i] = model.Name
+	}
 
 	logEvent.
-		Strs("models", models).
+		Strs("models", modelNames).
 		Str("prompt", parameters.PromptFilePath).
 		Str("reasoning", string(parameters.ReasoningEffort)).
 		Bool("streaming", parameters.EnableStreaming).
@@ -69,14 +73,14 @@ func newOpenAIProvider(parameters Parameters) (*openAIProvider, error) {
 	}, nil
 }
 
-// Models returns the list of available model names.
-func (llm *openAIProvider) Models() []string {
+// Models returns the list of configured models.
+func (llm *openAIProvider) Models() []Model {
 	return slices.Clone(llm.models)
 }
 
 // DefaultModel returns the model name used when the request does not specify one.
 func (llm *openAIProvider) DefaultModel() string {
-	return llm.models[0]
+	return llm.models[0].Name
 }
 
 // Generate generates a new message from the input request.
@@ -94,7 +98,7 @@ func (llm *openAIProvider) Generate(ctx context.Context, req Request, onDelta De
 			return Response{}, err
 		}
 
-		return llm.finalize(req, request, response, started)
+		return llm.finalize(ctx, req, request, response, started)
 	}
 
 	stream := llm.client.Responses.NewStreaming(ctx, request)
@@ -131,10 +135,11 @@ func (llm *openAIProvider) Generate(ctx context.Context, req Request, onDelta De
 		return Response{}, fmt.Errorf("llm stream ended without a completed response")
 	}
 
-	return llm.finalize(req, request, response, started)
+	return llm.finalize(ctx, req, request, response, started)
 }
 
 func (llm *openAIProvider) finalize(
+	ctx context.Context,
 	req Request,
 	request responses.ResponseNewParams,
 	response *responses.Response,
@@ -162,6 +167,10 @@ func (llm *openAIProvider) finalize(
 		Duration:        duration,
 	}
 
+	if err := applyCleanup(ctx, llm.models, req.Model, &r, llm.cleanup); err != nil {
+		return Response{}, err
+	}
+
 	if err := llm.updateHistory(req, request.Input.OfInputItemList, r); err != nil {
 		return Response{}, err
 	}
@@ -177,6 +186,60 @@ func (llm *openAIProvider) finalize(
 		Msg("llm stats")
 
 	return r, nil
+}
+
+// cleanup runs the cleanup request that fixes the generated message.
+func (llm *openAIProvider) cleanup(ctx context.Context, model, text string) (Response, error) {
+	request := responses.ResponseNewParams{
+		Model: shared.ResponsesModel(model),
+		Input: responses.ResponseNewParamsInputUnion{
+			OfInputItemList: []responses.ResponseInputItemUnionParam{
+				{
+					OfMessage: &responses.EasyInputMessageParam{
+						Role: responses.EasyInputMessageRoleSystem,
+						Content: responses.EasyInputMessageContentUnionParam{
+							OfString: param.Opt[string]{Value: cleanupPrompt},
+						},
+					},
+				},
+				{
+					OfMessage: &responses.EasyInputMessageParam{
+						Role: responses.EasyInputMessageRoleUser,
+						Content: responses.EasyInputMessageContentUnionParam{
+							OfString: param.Opt[string]{Value: text},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	started := time.Now()
+
+	response, err := llm.client.Responses.New(ctx, request)
+	if err != nil {
+		return Response{}, err
+	}
+
+	duration := time.Second * time.Duration(response.CompletedAt-response.CreatedAt)
+	if duration <= 0 {
+		duration = time.Since(started)
+	}
+
+	llm.trace(request, response)
+
+	return Response{
+		ID:   response.ID,
+		Text: response.OutputText(),
+		Usage: Usage{
+			PromptTokens:     response.Usage.InputTokens,
+			CompletionTokens: response.Usage.OutputTokens,
+			TotalTokens:      response.Usage.TotalTokens,
+		},
+		Model:       response.Model,
+		TotalTokens: response.Usage.TotalTokens,
+		Duration:    duration,
+	}, nil
 }
 
 func outputReasoning(r *responses.Response) string {
@@ -198,8 +261,8 @@ func (llm *openAIProvider) prepareRequest(request Request) (responses.ResponseNe
 	}
 
 	model := request.Model
-	if model == "" {
-		model = llm.DefaultModel()
+	if configured, ok := modelFor(llm.models, model); ok {
+		model = configured.Name
 	}
 
 	req := responses.ResponseNewParams{
